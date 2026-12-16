@@ -1,0 +1,69 @@
+#!/bin/bash
+# NTFS Komi postinstall (runs as root).
+# Never mounts anything, never touches NTFS drives, never runs FSKit/FUSE-T as root.
+LOG=/var/log/ntfskomi-install.log
+exec >>"$LOG" 2>&1
+echo "=== $(date) NTFS Komi postinstall (target: $3)"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+TARGET="$3"; [ -z "$TARGET" ] && TARGET="/"
+APP="$TARGET/Applications/NTFS Komi.app"; [ "$TARGET" = "/" ] && APP="/Applications/NTFS Komi.app"
+RES="$APP/Contents/Resources"
+D=/usr/local/libexec/ntfskomi
+FT_PKG="$HERE/fuse-t-macos-installer-1.2.9.pkg"
+FT_SHA="a1b893740ded8ea034f1acc522ded1144f4a567a1f416daef8c1441cf2662f7f"
+CU=$(stat -f %Su /dev/console 2>/dev/null)
+case "$CU" in root|loginwindow|_mbsetupuser|"") CU="" ;; esac
+
+# 1) FUSE-T: install bundled official 1.2.9 only if missing or older
+vercmp_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = "$2" ]; }
+cur=$(ls /usr/local/lib/libfuse-t-*.dylib 2>/dev/null | sed -E 's/.*libfuse-t-([0-9.]+)\.dylib/\1/' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
+if [ -n "$cur" ] && [ -d /Applications/fuse-t.app ] && vercmp_ge "$cur" "1.2.9"; then
+  echo "FUSE-T $cur already installed"
+else
+  echo "FUSE-T missing or older ($cur); installing bundled 1.2.9"
+  if [ "$(shasum -a 256 "$FT_PKG" | awk '{print $1}')" = "$FT_SHA" ] && pkgutil --check-signature "$FT_PKG" | grep -q "Developer ID Installer"; then
+    /usr/sbin/installer -pkg "$FT_PKG" -target / && echo "FUSE-T installed" || echo "WARNING: FUSE-T install failed"
+  else
+    echo "WARNING: FUSE-T package checksum/signature check failed; not installing"
+  fi
+fi
+
+# 2) Privileged helper (same as install-privileged.sh)
+if [ -f "$RES/bin/ntfs-3g" ] && [ -f "$RES/bin/ntfs-3g-user" ] && [ -f "$RES/bin/ntfs-3g.probe" ] && [ -f "$RES/helper/ntfskomi-helper" ]; then
+  mkdir -p /usr/local/libexec
+  install -d -o root -g wheel -m 755 "$D"
+  install -o root -g wheel -m 755 "$RES/bin/ntfs-3g" "$D/ntfs-3g"
+  install -o root -g wheel -m 755 "$RES/bin/ntfs-3g-user" "$D/ntfs-3g-user"
+  install -o root -g wheel -m 755 "$RES/bin/ntfs-3g.probe" "$D/ntfs-3g.probe"
+  install -o root -g wheel -m 755 "$RES/helper/ntfskomi-helper" "$D/ntfskomi-helper"
+  /usr/bin/codesign --force --sign - "$D/ntfs-3g" "$D/ntfs-3g-user" "$D/ntfs-3g.probe" || true
+  CMDS="$D/ntfskomi-helper ping, $D/ntfskomi-helper probe *, $D/ntfskomi-helper prepare *, $D/ntfskomi-helper release *, $D/ntfskomi-helper mount *, $D/ntfskomi-helper unmount *"
+  TMP=$(mktemp)
+  echo "%admin ALL=(root) NOPASSWD: $CMDS" > "$TMP"
+  if [ -n "$CU" ] && ! dseditgroup -o checkmember -m "$CU" admin >/dev/null 2>&1; then
+    echo "$CU ALL=(root) NOPASSWD: $CMDS" >> "$TMP"
+  fi
+  if /usr/sbin/visudo -cf "$TMP"; then
+    install -o root -g wheel -m 440 "$TMP" /etc/sudoers.d/ntfskomi && echo "sudoers rule installed"
+  else
+    echo "WARNING: sudoers rule failed validation; not installed"
+  fi
+  rm -f "$TMP"
+  grep -q '^#includedir.*sudoers.d' /etc/sudoers || echo "WARNING: /etc/sudoers has no includedir for sudoers.d"
+else
+  echo "WARNING: app resources missing at $RES"
+fi
+
+# 3) Fix root-owned FUSE-T FSKit group container for the console user (left by earlier root runs)
+if [ -n "$CU" ]; then
+  H=$(dscl . -read "/Users/$CU" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+  G="$H/Library/Group Containers/6DY7Z4SVDZ.org.fuset.fskit-srv"
+  if [ -d "$G" ] && [ -n "$(find "$G" -user root -print -quit 2>/dev/null)" ]; then
+    chown -R "$CU":staff "$G" && echo "fixed ownership of $G"
+  fi
+  # 4) Open the app as the user so its setup window can guide the FSKit approval
+  uid=$(id -u "$CU")
+  launchctl asuser "$uid" sudo -u "$CU" /usr/bin/open "$APP" || true
+fi
+echo "=== done"
+exit 0

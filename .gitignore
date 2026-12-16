@@ -1,0 +1,10 @@
+build/
+build-pkg/
+vendor/*.pkg
+vendor/
+*.dmg
+*.pkg
+*.log
+.DS_Store
+._*
+*.bak

@@ -1,0 +1,13 @@
+diff --git a/src/ntfs-3g.c b/src/ntfs-3g.c
+index 820733e8..eab82e7e 100644
+--- a/src/ntfs-3g.c
++++ b/src/ntfs-3g.c
+@@ -4446,7 +4446,7 @@ int main(int argc, char *argv[])
+ #endif
+ 
+ #ifndef FUSE_INTERNAL
+-	if (getuid() && ctx->blkdev) {
++	if (0 && getuid() && ctx->blkdev) { /* NTFS Komi: allow user-mode mount (FUSE-T FSKit) */
+ 		ntfs_log_error("%s", unpriv_fuseblk_msg);
+ 		err = NTFS_VOLUME_NO_PRIVILEGE;
+ 		goto err2;

@@ -1,0 +1,76 @@
+#!/bin/bash
+# NTFS Komi privileged helper. Runs as root through sudo -n; validates every argument.
+D=/usr/local/libexec/ntfskomi
+NTFS="$D/ntfs-3g"
+PROBE="$D/ntfs-3g.probe"
+LOG=/var/log/ntfskomi-mount.log
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+cmd="$1"
+dev_ok() { [[ "$1" =~ ^/dev/disk[0-9]+s[0-9]+$ ]]; }
+name_ok() {
+  local n="$1"
+  [ -n "$n" ] || return 1
+  [ "$(printf %s "$n" | wc -c)" -le 200 ] || return 1
+  case "$n" in */*|*,*|*:*|*\\*|.*|-*) return 1;; esac
+  [[ "$n" == *[[:cntrl:]]* ]] && return 1
+  return 0
+}
+case "$cmd" in
+  ping)
+    echo ok; exit 0 ;;
+  probe)
+    dev="$2"
+    dev_ok "$dev" || { echo "bad device"; exit 64; }
+    exec "$PROBE" --readwrite "$dev" ;;
+  prepare)
+    # for user-mode FSKit mounts: probe, create mountpoint owned by the user, give the user the device
+    dev="$2"; name="$3"
+    dev_ok "$dev" || { echo "bad device"; exit 64; }
+    name_ok "$name" || { echo "bad volume name"; exit 64; }
+    if [ -z "$SUDO_UID" ] || [ "$SUDO_UID" = 0 ]; then echo "must run via sudo from a normal user"; exit 64; fi
+    mp="/Volumes/$name"
+    if [ -e "$mp" ]; then
+      if [ ! -d "$mp" ] || [ -n "$(ls -A "$mp" 2>/dev/null)" ]; then echo "mount point busy: $mp"; exit 65; fi
+    else
+      /bin/mkdir "$mp" || exit 66
+    fi
+    "$PROBE" --readwrite "$dev"
+    rc=$?
+    if [ $rc -ne 0 ]; then rmdir "$mp" 2>/dev/null; exit $rc; fi
+    /usr/sbin/chown "$SUDO_UID" "$mp" "$dev" || exit 67
+    echo prepared; exit 0 ;;
+  release)
+    dev="$2"; name="$3"
+    dev_ok "$dev" || { echo "bad device"; exit 64; }
+    /usr/sbin/chown root:operator "$dev" 2>/dev/null
+    if [ -n "$name" ] && name_ok "$name"; then rmdir "/Volumes/$name" 2>/dev/null; fi
+    exit 0 ;;
+  mount)
+    dev="$2"; name="$3"; backend="$4"
+    [ -n "$backend" ] || backend=nfs
+    case "$backend" in nfs|fskit|smb) ;; *) echo "bad backend"; exit 64 ;; esac
+    dev_ok "$dev" || { echo "bad device"; exit 64; }
+    name_ok "$name" || { echo "bad volume name"; exit 64; }
+    if [ -z "$SUDO_UID" ] || [ -z "$SUDO_GID" ] || [ "$SUDO_UID" = 0 ]; then echo "must run via sudo from a normal user"; exit 64; fi
+    mp="/Volumes/$name"
+    if [ -e "$mp" ]; then
+      if [ ! -d "$mp" ] || [ -n "$(ls -A "$mp" 2>/dev/null)" ]; then echo "mount point busy: $mp"; exit 65; fi
+    else
+      /bin/mkdir "$mp" || exit 66
+    fi
+    : > "$LOG"
+    "$NTFS" "$dev" "$mp" -o "backend=$backend,volname=$name,rw,noatime,noappledouble,uid=$SUDO_UID,gid=$SUDO_GID" >"$LOG" 2>&1 </dev/null
+    rc=$?
+    cat "$LOG"
+    if [ $rc -ne 0 ]; then rmdir "$mp" 2>/dev/null; fi
+    exit $rc ;;
+  unmount)
+    mp="$2"
+    case "$mp" in /Volumes/*) ;; *) echo "bad path"; exit 64 ;; esac
+    case "$mp" in *..*) echo "bad path"; exit 64 ;; esac
+    if ! { /sbin/mount | grep -F " on $mp (" | grep -q 'fuse-t'; } && ! { /bin/ps -axww -o command= | grep -F 'ntfs-3g' | grep -F ' /dev/disk' | grep -qF " $mp "; }; then echo "not an ntfs-3g/fuse-t mount"; exit 64; fi
+    exec /sbin/umount "$mp" ;;
+  *)
+    echo "usage: ping | probe DEV | prepare DEV NAME | release DEV [NAME] | mount DEV NAME [nfs|fskit|smb] | unmount MOUNTPOINT"; exit 64 ;;
+esac
